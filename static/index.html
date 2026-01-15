@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <title>Face Auth System - FaceNet</title>
+    <style>
+        body { font-family: sans-serif; background: #f4f7f6; display: flex; justify-content: center; padding: 20px; }
+        .card { background: white; padding: 25px; border-radius: 12px; box-shadow: 0 4px 10px rgba(0,0,0,0.1); width: 450px; }
+        .tabs { display: flex; border-bottom: 2px solid #ddd; margin-bottom: 20px; }
+        .tab { flex: 1; padding: 10px; text-align: center; cursor: pointer; color: #777; transition: 0.3s; }
+        .tab.active { color: #2563eb; border-bottom: 2px solid #2563eb; font-weight: bold; background: #eff6ff; }
+        .form-group { margin-bottom: 15px; }
+        label { display: block; margin-bottom: 5px; font-weight: 600; color: #374151; }
+        input[type="text"], select { width: 100%; padding: 10px; box-sizing: border-box; border: 1px solid #ddd; border-radius: 5px; font-size: 14px; }
+        .camera-box { background: #000; height: 300px; border-radius: 8px; overflow: hidden; position: relative; display: flex; align-items: center; justify-content: center; margin-bottom: 10px; }
+        video { width: 100%; height: 100%; object-fit: cover; }
+        .btn { width: 100%; padding: 12px; border: none; border-radius: 5px; cursor: pointer; font-weight: bold; margin-top: 10px; }
+        .btn-primary { background: #2563eb; color: white; }
+        .btn-capture { background: #10b981; color: white; margin-bottom: 10px; }
+        .btn-stop { background: #ef4444; color: white; margin-bottom: 10px; }
+        .hidden { display: none; }
+        #result { margin-top: 15px; padding: 10px; border-radius: 5px; text-align: center; display: none; }
+        .success { background: #d1fae5; color: #065f46; }
+        .error { background: #fee2e2; color: #991b1b; border: 1px solid #f87171; }
+        .scan-overlay {
+            position: absolute; 
+            background: rgba(0,0,0,0.7); 
+            color: #fff; 
+            padding: 4px 8px;
+            border-radius: 4px; 
+            text-align: center; 
+            font-size: 14px;
+            font-weight: bold;
+            white-space: nowrap;
+            /* Kita akan mengontrol top & left via JS */
+            transform: translate(-50%, -100%); /* Center Horizontal, Above Top */
+            pointer-events: none; /* Klik tembus */
+            border: 1px solid rgba(255,255,255,0.3);
+            z-index: 10;
+        }
+        #user-list {
+            margin-top: 20px; font-size: 13px; color: #555; border-top: 1px solid #eee; padding-top: 10px;
+        }
+        .tag { background: #e5e7eb; padding: 2px 6px; border-radius: 4px; margin-right: 4px; display: inline-block; margin-bottom: 4px; }
+    </style>
+</head>
+<body>
+
+<div class="card">
+    <h2 style="text-align: center;">👤 FaceNet Auth</h2>
+    
+    <div class="tabs">
+        <div id="tab-reg" class="tab active" onclick="switchView('register')">Register</div>
+        <div id="tab-log" class="tab" onclick="switchView('login')">Login</div>
+        <div id="tab-scan" class="tab" onclick="switchView('scan')">Realtime Scan</div>
+    </div>
+
+    <div class="form-group" id="input-username-group">
+        <label>Username</label>
+        <input type="text" id="username" placeholder="Masukkan nama...">
+    </div>
+
+    <div class="form-group">
+        <label>Pilih Kamera</label>
+        <select id="camera-select" onchange="initCamera()"></select>
+    </div>
+
+    <div class="camera-box">
+        <video id="video" autoplay playsinline muted></video>
+        <canvas id="canvas" class="hidden"></canvas>
+        <img id="photo-preview" class="hidden" style="width:100%; height:100%; object-fit:cover;">
+        <div id="scan-overlay" class="scan-overlay hidden">Ready</div>
+    </div>
+
+    <!-- Tombol Normal -->
+    <div id="action-buttons">
+        <button id="btn-snap" class="btn btn-capture" onclick="takeSnapshot()">📸 Ambil Foto</button>
+        <button id="btn-retake" class="btn hidden" style="background:#6b7280; color:white;" onclick="initCamera()">🔄 Ambil Ulang</button>
+        <button id="btn-submit" class="btn btn-primary" onclick="handleSubmit()">Kirim Data</button>
+    </div>
+
+    <!-- Tombol Realtime -->
+    <div id="scan-buttons" class="hidden">
+        <button id="btn-start-scan" class="btn btn-capture" onclick="toggleScan(true)">▶ Mulai Scan Otomatis</button>
+        <button id="btn-stop-scan" class="btn btn-stop hidden" onclick="toggleScan(false)">⏹ Hentikan Scan</button>
+    </div>
+    
+    <div id="result"></div>
+    
+    <div id="user-list">
+        <strong>User Terdaftar:</strong>
+        <div id="users-container" style="margin-top:5px; font-family: monospace;">Memuat...</div>
+    </div>
+</div>
+
+<script>
+    let currentMode = 'register';
+    let capturedBlob = null;
+    let video = document.getElementById('video');
+    let canvas = document.getElementById('canvas');
+    let preview = document.getElementById('photo-preview');
+    let cameraSelect = document.getElementById('camera-select');
+    let scanOverlay = document.getElementById('scan-overlay');
+    let currentStream = null;
+    let scanInterval = null;
+    let isScanning = false;
+
+    // 1. Fungsi untuk mendapatkan daftar kamera
+    async function getCameras() {
+        try {
+            await navigator.mediaDevices.getUserMedia({ video: true });
+            const devices = await navigator.mediaDevices.enumerateDevices();
+            const videoDevices = devices.filter(device => device.kind === 'videoinput');
+            
+            cameraSelect.innerHTML = '';
+            videoDevices.forEach(device => {
+                const option = document.createElement('option');
+                option.value = device.deviceId;
+                option.text = device.label || `Kamera ${cameraSelect.length + 1}`;
+                cameraSelect.appendChild(option);
+            });
+        } catch (err) {
+            console.error("Gagal mendapatkan daftar kamera:", err);
+        }
+    }
+
+    // 2. Inisialisasi Kamera
+    async function initCamera() {
+        if (currentStream) {
+            currentStream.getTracks().forEach(track => track.stop());
+        }
+
+        capturedBlob = null;
+        preview.classList.add('hidden');
+        video.classList.remove('hidden');
+        
+        // Reset button states
+        if (currentMode !== 'scan') {
+            document.getElementById('btn-snap').classList.remove('hidden');
+            document.getElementById('btn-retake').classList.add('hidden');
+        }
+
+        const deviceId = cameraSelect.value;
+        const constraints = {
+            video: deviceId ? { deviceId: { exact: deviceId } } : { facingMode: "user" }
+        };
+
+        try {
+            currentStream = await navigator.mediaDevices.getUserMedia(constraints);
+            video.srcObject = currentStream;
+        } catch (err) {
+            alert("Kamera tidak bisa diakses.");
+            console.error(err);
+        }
+    }
+
+    function takeSnapshot() {
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        canvas.getContext('2d').drawImage(video, 0, 0);
+        
+        canvas.toBlob((blob) => {
+            capturedBlob = blob;
+            preview.src = URL.createObjectURL(blob);
+            video.classList.add('hidden');
+            preview.classList.remove('hidden');
+            document.getElementById('btn-snap').classList.add('hidden');
+            document.getElementById('btn-retake').classList.remove('hidden');
+        }, 'image/jpeg');
+    }
+
+    function switchView(mode) {
+        currentMode = mode;
+        toggleScan(false); // Stop scan if moving away
+
+        // Reset UI Classes
+        document.querySelectorAll('.tab').forEach(t => t.className = 'tab');
+        document.getElementById(mode === 'register' ? 'tab-reg' : mode === 'login' ? 'tab-log' : 'tab-scan').className = 'tab active';
+        
+        // Input Username Visibility
+        const usernameGroup = document.getElementById('input-username-group');
+        usernameGroup.style.display = (mode === 'scan') ? 'none' : 'block';
+        
+        // Buttons Visibility
+        document.getElementById('action-buttons').className = (mode === 'scan') ? 'hidden' : '';
+        document.getElementById('scan-buttons').className = (mode === 'scan') ? '' : 'hidden';
+        
+        // Result Reset
+        document.getElementById('result').style.display = 'none';
+        
+        // Button Text
+        if (mode === 'register') document.getElementById('btn-submit').innerText = 'Daftarkan Wajah';
+        if (mode === 'login') document.getElementById('btn-submit').innerText = 'Cek Manual';
+
+        initCamera();
+    }
+
+    async function handleSubmit() {
+        const username = document.getElementById('username').value;
+        const resultDiv = document.getElementById('result');
+
+        if (currentMode !== 'scan' && !username) {
+            alert("Isi nama dulu!");
+            return;
+        }
+        if (!capturedBlob) {
+            alert("Ambil foto dulu!");
+            return;
+        }
+
+        const formData = new FormData();
+        formData.append('file', capturedBlob, 'wajah.jpg');
+
+        resultDiv.style.display = 'block';
+        resultDiv.className = '';
+        resultDiv.innerText = "⏳ Sedang memproses...";
+
+        try {
+            const endpoint = currentMode === 'register' ? `/register?username=${username}` : `/login?username=${username}`;
+            const response = await fetch(endpoint, { method: 'POST', body: formData });
+            const data = await response.json();
+
+            if (response.ok && data.status === 'success') {
+                resultDiv.className = 'success';
+                resultDiv.innerHTML = `<strong>${data.message}</strong><br>${data.score ? 'Skor: ' + data.score : ''}`;
+                if (currentMode === 'register') loadUsers(); // Reload list
+            } else {
+                resultDiv.className = 'error';
+                resultDiv.innerHTML = `<strong>${data.message || 'Gagal'}</strong><br>${data.detail || ''}`;
+            }
+        } catch (err) {
+            resultDiv.className = 'error';
+            resultDiv.innerText = "Gagal menghubungi server.";
+        }
+    }
+
+    // --- REALTIME SCANNING ---
+    function toggleScan(start) {
+        isScanning = start;
+        const btnStart = document.getElementById('btn-start-scan');
+        const btnStop = document.getElementById('btn-stop-scan');
+        
+        if (start) {
+            btnStart.classList.add('hidden');
+            btnStop.classList.remove('hidden');
+            scanOverlay.classList.remove('hidden');
+            scanLoop();
+        } else {
+            btnStart.classList.remove('hidden');
+            btnStop.classList.add('hidden');
+            scanOverlay.classList.add('hidden');
+            clearTimeout(scanInterval);
+        }
+    }
+
+    function scanLoop() {
+        if (!isScanning) return;
+
+        // Capture frame silently
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        canvas.getContext('2d').drawImage(video, 0, 0);
+
+        canvas.toBlob(async (blob) => {
+            if (!isScanning) return; 
+            
+            const formData = new FormData();
+            formData.append('file', blob, 'scan.jpg');
+
+            try {
+                // Jangan tulis "Scanning..." agar tidak flickering saat ganti posisi
+                // scanOverlay.innerText = "Scanning..."; 
+                
+                const response = await fetch('/identify', { method: 'POST', body: formData });
+                const data = await response.json();
+
+                if (data.status === 'success') {
+                    scanOverlay.classList.remove('hidden');
+                    scanOverlay.style.background = 'rgba(16, 185, 129, 0.9)'; // Green
+                    scanOverlay.innerHTML = `✅ ${data.match}`; //  (${data.score})
+                    
+                    if (data.box && data.box.length === 4) {
+                       updateOverlayPosition(data.box);
+                    }
+                } else {
+                    // Jika tidak dikenal atau tidak ada wajah
+                    scanOverlay.style.background = 'rgba(239, 68, 68, 0.9)'; // Red
+                    scanOverlay.innerText = "❓ Unknown";
+                    
+                    // Kita bisa sembunyikan overlay jika tidak ada wajah
+                    // atau biarkan di posisi terakhir/tengah?
+                    // Untuk saat ini kita biarkan tapi jika box [0,0,0,0], sembunyikan
+                    if (data.box && (data.box[0] !== 0 || data.box[2] !== 0)) {
+                        scanOverlay.classList.remove('hidden');
+                        updateOverlayPosition(data.box);
+                    } else {
+                         // Fallback jika tidak ada box valid
+                        scanOverlay.style.top = '10%';
+                        scanOverlay.style.left = '50%';
+                    }
+                }
+            } catch (error) {
+                console.error(error);
+            }
+
+            // Loop immediately (Realtime)
+            if (isScanning) {
+                // requestAnimationFrame(() => scanLoop()); // Too fast?
+                // Gunakan timeout kecil atau panggil langsung
+                setTimeout(scanLoop, 50); // Kasih nafas 50ms agar browser tidak hang
+            }
+        }, 'image/jpeg', 0.7); // compress dikit biar cepat upload
+    }
+
+    function updateOverlayPosition(box) {
+        // Box dari server: [x1, y1, x2, y2] pada koordinat asli gambar video (misal 640x480)
+        // Kita perlu mapping ke ukuran elemen video di layar (CSS px)
+        // Video element punya object-fit: cover
+        
+        const [bnx1, bny1, bnx2, bny2] = box;
+        
+        // Ukuran asli gambar video
+        const vidW = video.videoWidth;
+        const vidH = video.videoHeight;
+        
+        // Ukuran elemen video yang tampil
+        const elW = video.offsetWidth;
+        const elH = video.offsetHeight;
+        
+        if (vidW === 0 || vidH === 0) return;
+
+        // Hitung rasio cover
+        const scale = Math.max(elW / vidW, elH / vidH);
+        
+        // Hitung offset karena cropping (object-fit: cover) center
+        const renderedW = vidW * scale;
+        const renderedH = vidH * scale;
+        
+        const offsetX = (renderedW - elW) / 2;
+        const offsetY = (renderedH - elH) / 2;
+        
+        // Mapping koordinat
+        // Kita mau posisi tengah atas kepala (center x, top y)
+        const centerX = (bnx1 + bnx2) / 2;
+        const topY = bny1; 
+        
+        // Konversi ke koordinat layar
+        const screenX = (centerX * scale) - offsetX;
+        const screenY = (topY * scale) - offsetY;
+        
+        // Apply (kurangi sedikit Y biar di atas kepala)
+        scanOverlay.style.left = `${screenX}px`;
+        scanOverlay.style.top = `${screenY - 10}px`; 
+    }
+
+    // --- LOAD USER LIST ---
+    async function loadUsers() {
+        const container = document.getElementById('users-container');
+        try {
+            const res = await fetch('/users');
+            const users = await res.json();
+            
+            if (users.length === 0) {
+                container.innerHTML = "<em>Belum ada user.</em>";
+            } else {
+                container.innerHTML = users.map(u => `<span class="tag">👤 ${u}</span>`).join(' ');
+            }
+        } catch (e) {
+            container.innerText = "Gagal memuat list.";
+        }
+    }
+
+    // Init
+    (async () => {
+        await getCameras();
+        await initCamera();
+        loadUsers();
+    })();
+</script>
+
+</body>
+</html>

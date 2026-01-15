@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+transformers
+torch
+pillow
+python-multipart
+facenet-pytorch
+numpy
+requests
+opencv-python
